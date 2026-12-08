@@ -31,6 +31,7 @@ func NewClient(cfg *config.Config) *http.Client {
 	}
 
 	// Concurrency-tuned pooling
+	// Over-riding some transport metrics according to the need
 	transport.MaxIdleConns = cfg.Connections * 2
 	transport.MaxIdleConnsPerHost = cfg.Connections * 2
 	transport.MaxConnsPerHost = cfg.Connections * 2

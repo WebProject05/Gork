@@ -53,4 +53,4 @@ func main() {
 	} else {
 		fmt.Print(resultString)
 	}
-}
+}
