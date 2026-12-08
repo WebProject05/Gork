@@ -2,8 +2,11 @@ package cli
 
 import (
 	"fmt"
+	"math"
 	"net/url"
+	"strconv"
 	"strings"
+	"time"
 
 	"gork/internal/config"
 )
@@ -109,6 +112,88 @@ func Validate(cfg *config.Config) error {
 		cfg.Method = strings.ToUpper(cfg.Method)
 	}
 
+	// SLA threshold validation
+	if cfg.ThresholdsRaw != "" {
+		rules, err := ParseThresholds(cfg.ThresholdsRaw)
+		if err != nil {
+			return fmt.Errorf("invalid --thresholds: %w", err)
+		}
+		cfg.Thresholds = rules
+	}
+
 	return nil
 }
-
+
+// ParseThresholds parses a comma-separated SLA threshold string into validated rules.
+// Supported metrics: p50, p75, p90, p95, p99, p99.9, avg, max (durations),
+// error-rate, success-rate (percentage floats), and rps (float).
+// Supported operators: <, <=, >, >=.
+func ParseThresholds(raw string) ([]config.ThresholdRule, error) {
+	parts := strings.Split(raw, ",")
+	var rules []config.ThresholdRule
+
+	for _, part := range parts {
+		expr := strings.TrimSpace(part)
+		if expr == "" {
+			continue
+		}
+
+		op := ""
+		opIdx := -1
+		for _, candidate := range []string{"<=", ">=", "<", ">"} {
+			if idx := strings.Index(expr, candidate); idx != -1 {
+				op = candidate
+				opIdx = idx
+				break
+			}
+		}
+		if op == "" {
+			return nil, fmt.Errorf("rule %q: missing valid operator (<, <=, >, >=)", expr)
+		}
+
+		metric := strings.ToLower(strings.TrimSpace(expr[:opIdx]))
+		valStr := strings.TrimSpace(expr[opIdx+len(op):])
+		if metric == "" || valStr == "" {
+			return nil, fmt.Errorf("rule %q: expected <metric><op><value>", expr)
+		}
+
+		rule := config.ThresholdRule{
+			Raw:      expr,
+			Metric:   metric,
+			Operator: op,
+		}
+
+		switch metric {
+		case "p50", "p75", "p90", "p95", "p99", "p99.9", "avg", "max":
+			d, err := time.ParseDuration(valStr)
+			if err != nil || d < 0 {
+				return nil, fmt.Errorf("rule %q: invalid duration %q", expr, valStr)
+			}
+			rule.Duration = d
+			rule.IsDuration = true
+		case "error-rate", "success-rate":
+			numStr := strings.TrimSuffix(valStr, "%")
+			v, err := strconv.ParseFloat(strings.TrimSpace(numStr), 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 || v > 100 {
+				return nil, fmt.Errorf("rule %q: percentage must be between 0 and 100, got %q", expr, valStr)
+			}
+			rule.Value = v
+		case "rps":
+			v, err := strconv.ParseFloat(valStr, 64)
+			if err != nil || math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+				return nil, fmt.Errorf("rule %q: invalid RPS value %q", expr, valStr)
+			}
+			rule.Value = v
+		default:
+			return nil, fmt.Errorf("rule %q: unsupported metric %q", expr, metric)
+		}
+
+		rules = append(rules, rule)
+	}
+
+	if len(rules) == 0 {
+		return nil, fmt.Errorf("no threshold rules provided")
+	}
+
+	return rules, nil
+}

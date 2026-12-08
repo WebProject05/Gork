@@ -62,6 +62,7 @@ gork [options] <url>
 | `--no-keepalive` | | `bool` | `false` | HTTP | Disable HTTP Keep-Alive connection pooling |
 | `--json` | | `bool` | `false` | Output | Output metrics in structured, machine-readable JSON format |
 | `--out` | `-o` | `string` | `""` | Output | Write terminal or JSON output directly to file |
+| `--thresholds` | | `string` | `""` | Output | CI/CD SLA pass/fail rules (e.g., `'p95<150ms, error-rate<1.0, rps>1000'`) |
 | `--version` | `-v` | `bool` | `false` | Info | Display binary version and exit |
 | `--help` | `-h` | `bool` | `false` | Info | Print CLI usage guide and exit |
 
@@ -292,7 +293,7 @@ gork [options] <url>
 
 #### `--json`
 - **Default**: `false`
-- **Description**: Emits benchmark results in structured JSON format with floating-point millisecond precision instead of the human-readable terminal table. Ideal for CI/CD assertions and Grafana/Datadog metric ingestion.
+- **Description**: Emits benchmark results in structured JSON format with floating-point millisecond precision instead of the human-readable terminal table. Also disables the live terminal progress ticker. Ideal for CI/CD assertions and Grafana/Datadog metric ingestion.
 - **Example**:
   ```bash
   gork -c 50 -d 10s --json https://api.example.com
@@ -304,6 +305,19 @@ gork [options] <url>
 - **Example**:
   ```bash
   gork -c 50 -d 30s --json -o ./reports/benchmark.json https://api.example.com
+  ```
+
+#### `--thresholds <rules>`
+- **Default**: `""`
+- **Description**: Defines comma-separated CI/CD SLA pass/fail rules evaluated after the benchmark finishes. If any rule fails, Gork prints the results and exits with status code `1`.
+- **Supported Metrics**:
+  - Latency durations: `p50`, `p75`, `p90`, `p95`, `p99`, `p99.9`, `avg`, `max` (e.g., `150ms`, `1s`)
+  - Percentage rates: `error-rate`, `success-rate` (e.g., `1.0`, `99.5`)
+  - Throughput: `rps` (e.g., `1000`)
+- **Supported Operators**: `<`, `<=`, `>`, `>=`
+- **Example**:
+  ```bash
+  gork -c 50 -d 20s --thresholds "p95<150ms, error-rate<1.0, rps>1000" https://api.example.com
   ```
 
 ---
@@ -395,9 +409,9 @@ gork -k -c 25 -d 15s https://localhost:8443/api/v1/ping
 ```
 
 ### 9. CI/CD Automated Regression Test
-Run benchmark, output JSON to file, and verify thresholds in CI pipeline:
+Run benchmark, output JSON to file, and fail the CI pipeline if SLA thresholds are breached:
 ```bash
-gork -c 50 -d 20s --json -o ./benchmark-result.json https://staging-api.example.com
+gork -c 50 -d 20s --thresholds "p95<150ms, error-rate<1.0, rps>1000" --json -o ./benchmark-result.json https://staging-api.example.com
 ```
 
 ---
@@ -422,4 +436,5 @@ Gork enforces strict configuration validation before initiating network requests
    - `--max-error-rate` must be $\ge 0.0$
    - `--max-conns` must be $> 0$
 5. **Stage Duration Constraints**: In `--stages`, every stage duration must be $> 0$, and concurrency must have at least one positive value.
+6. **Threshold Rule Syntax**: In `--thresholds`, every rule must use a supported metric (`p50`, `p75`, `p90`, `p95`, `p99`, `p99.9`, `avg`, `max`, `error-rate`, `success-rate`, `rps`), a valid operator (`<`, `<=`, `>`, `>=`), and a valid duration or numeric value.
 

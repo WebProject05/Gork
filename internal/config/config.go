@@ -10,6 +10,16 @@ type StageConfig struct {
 	TargetConns int           `json:"target_conns"`
 }
 
+// ThresholdRule represents a single parsed CI/CD SLA threshold expression.
+type ThresholdRule struct {
+	Raw        string        `json:"raw"`
+	Metric     string        `json:"metric"`
+	Operator   string        `json:"operator"`
+	Duration   time.Duration `json:"duration,omitempty"`
+	Value      float64       `json:"value,omitempty"`
+	IsDuration bool          `json:"is_duration"`
+}
+
 // Config holds all runtime configuration settings for Gork.
 type Config struct {
 	// Concurrency & System
@@ -44,7 +54,9 @@ type Config struct {
 	DisableKeepAlives bool          // Disable HTTP Keep-Alive connection reuse
 	Rate              int           // Overall rate limit in requests per second (0 = unlimited)
 
-	// Output
-	JSONOutput bool   // Format output as JSON
-	OutFile    string // Destination file for benchmark results
+	// Output & CI/CD Gating
+	JSONOutput    bool            // Format output as JSON
+	OutFile       string          // Destination file for benchmark results
+	ThresholdsRaw string          // Raw --thresholds SLA expression string
+	Thresholds    []ThresholdRule // Parsed SLA threshold rules
 }

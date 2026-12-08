@@ -14,7 +14,7 @@ import (
 )
 
 // runWorker executes requests concurrently and records metrics into a local lock-free collector.
-func runWorker(ctx context.Context, client *http.Client, builder *httpclient.Builder, rateInterval time.Duration, workerIndex int, activeConns *atomic.Int64) *metrics.Collector {
+func runWorker(ctx context.Context, client *http.Client, builder *httpclient.Builder, rateInterval time.Duration, workerIndex int, activeConns *atomic.Int64, progress *Progress) *metrics.Collector {
 	collector := metrics.NewCollector()
 
 	var ticker *time.Ticker
@@ -54,10 +54,10 @@ func runWorker(ctx context.Context, client *http.Client, builder *httpclient.Bui
 		var connReused bool
 
 		trace := &httptrace.ClientTrace{
-			DNSStart: func(_ httptrace.DNSStartInfo) { dnsStart = time.Now() },
-			DNSDone:  func(_ httptrace.DNSDoneInfo) { dnsEnd = time.Now() },
-			ConnectStart: func(_, _ string) { connectStart = time.Now() },
-			ConnectDone:  func(_, _ string, _ error) { connectEnd = time.Now() },
+			DNSStart:          func(_ httptrace.DNSStartInfo) { dnsStart = time.Now() },
+			DNSDone:           func(_ httptrace.DNSDoneInfo) { dnsEnd = time.Now() },
+			ConnectStart:      func(_, _ string) { connectStart = time.Now() },
+			ConnectDone:       func(_, _ string, _ error) { connectEnd = time.Now() },
 			TLSHandshakeStart: func() { tlsStart = time.Now() },
 			TLSHandshakeDone:  func(_ tls.ConnectionState, _ error) { tlsEnd = time.Now() },
 			GotConn: func(info httptrace.GotConnInfo) {
@@ -71,6 +71,10 @@ func runWorker(ctx context.Context, client *http.Client, builder *httpclient.Bui
 		req, err := builder.BuildWithContext(httptrace.WithClientTrace(ctx, trace))
 		if err != nil {
 			collector.Record(metrics.Result{Error: err})
+			if progress != nil {
+				progress.Requests.Add(1)
+				progress.Errors.Add(1)
+			}
 			continue
 		}
 
@@ -101,6 +105,10 @@ func runWorker(ctx context.Context, client *http.Client, builder *httpclient.Bui
 				BytesSent:  bytesSent,
 				ConnReused: connReused,
 			})
+			if progress != nil {
+				progress.Requests.Add(1)
+				progress.Errors.Add(1)
+			}
 			continue
 		}
 
@@ -138,7 +146,11 @@ func runWorker(ctx context.Context, client *http.Client, builder *httpclient.Bui
 			TTFBDuration:    ttfbDur,
 			ContentDuration: contentDur,
 		})
+		if progress != nil {
+			progress.Requests.Add(1)
+			if resp.StatusCode >= 400 || resp.StatusCode == 0 {
+				progress.Errors.Add(1)
+			}
+		}
 	}
 }
-
-

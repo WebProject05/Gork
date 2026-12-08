@@ -1,10 +1,12 @@
 package benchmark
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -146,5 +148,40 @@ func TestBenchmarkStepLoadBreakpoint(t *testing.T) {
 	}
 	if summary.Breakpoint.BreakingConns != 2 {
 		t.Errorf("expected breaking conns 2, got %d", summary.Breakpoint.BreakingConns)
+	}
+}
+
+func TestFormatProgressLine(t *testing.T) {
+	p := &Progress{}
+	p.ActiveConns.Store(50)
+	p.Requests.Store(14200)
+	p.Errors.Store(0)
+
+	line := formatProgressLine(p, 12500*time.Millisecond, 30*time.Second)
+	expected := "[12.5s/30s] Conns: 50 | Req: 14,200 | RPS: 1,136.0 | Errors: 0"
+	if line != expected {
+		t.Errorf("expected %q, got %q", expected, line)
+	}
+}
+
+func TestStartProgressTickerClearsLine(t *testing.T) {
+	p := &Progress{}
+	p.ActiveConns.Store(5)
+	p.Requests.Store(100)
+
+	var buf bytes.Buffer
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	stop := startProgressTicker(ctx, p, 5*time.Second, &buf)
+	time.Sleep(600 * time.Millisecond)
+	stop()
+
+	out := buf.String()
+	if !strings.Contains(out, "Conns: 5") {
+		t.Errorf("expected progress line in output, got %q", out)
+	}
+	if !strings.HasSuffix(out, "\r\033[K") {
+		t.Errorf("expected cleared line suffix, got %q", out)
 	}
 }

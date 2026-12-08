@@ -60,6 +60,7 @@ func TestParseArgsCustomFlags(t *testing.T) {
 		"--no-keepalive",
 		"--json",
 		"-o", "output.json",
+		"--thresholds", "p95<150ms, error-rate<1.0, rps>1000",
 		"https://api.test.com/v1",
 	}
 
@@ -106,6 +107,9 @@ func TestParseArgsCustomFlags(t *testing.T) {
 	}
 	if cfg.OutFile != "output.json" {
 		t.Errorf("expected OutFile output.json, got %s", cfg.OutFile)
+	}
+	if len(cfg.Thresholds) != 3 {
+		t.Errorf("expected 3 parsed thresholds, got %d", len(cfg.Thresholds))
 	}
 }
 

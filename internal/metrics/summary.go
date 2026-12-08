@@ -1,8 +1,11 @@
 package metrics
 
 import (
+	"fmt"
 	"math"
 	"time"
+
+	"gork/internal/config"
 )
 
 // LatencySummary contains statistical distributions of request latencies.
@@ -87,6 +90,29 @@ type BreakpointSummary struct {
 	Reason            string        `json:"reason,omitempty"`
 }
 
+// DiagnosisSummary provides automated root-cause analysis of performance bottlenecks.
+type DiagnosisSummary struct {
+	PrimaryBottleneck string   `json:"primary_bottleneck"`
+	Verdict           string   `json:"verdict"`
+	Checks            []string `json:"checks"`
+}
+
+// ThresholdResult records the evaluation of a single SLA threshold rule.
+type ThresholdResult struct {
+	Rule     string `json:"rule"`
+	Metric   string `json:"metric"`
+	Operator string `json:"operator"`
+	Expected string `json:"expected"`
+	Actual   string `json:"actual"`
+	Passed   bool   `json:"passed"`
+}
+
+// ThresholdSummary aggregates all SLA threshold evaluations.
+type ThresholdSummary struct {
+	Passed  bool              `json:"passed"`
+	Results []ThresholdResult `json:"results"`
+}
+
 // Summary represents the comprehensive benchmark report.
 type Summary struct {
 	TotalRequests  int64         `json:"total_requests"`
@@ -107,6 +133,8 @@ type Summary struct {
 	// Stage and Breakpoint Telemetry
 	Stages     []StageSummary     `json:"stages,omitempty"`
 	Breakpoint *BreakpointSummary `json:"breakpoint,omitempty"`
+	Diagnosis  *DiagnosisSummary  `json:"diagnosis,omitempty"`
+	Thresholds *ThresholdSummary  `json:"thresholds,omitempty"`
 
 	StatusCodes map[int]int64    `json:"status_codes"`
 	Errors      map[string]int64 `json:"errors,omitempty"`
@@ -224,5 +252,196 @@ func (c *Collector) CalculateSummary(duration time.Duration) *Summary {
 	s.Availability.Count4xx = c.Count4xx
 	s.Availability.Count5xx = c.Count5xx
 
+	s.Diagnosis = diagnose(s)
+
 	return s
+}
+
+func diagnose(s *Summary) *DiagnosisSummary {
+	if s.TotalRequests == 0 {
+		return nil
+	}
+
+	avgLat := s.Latency.Avg
+	var ttfbPct, contentPct float64
+	if avgLat > 0 {
+		ttfbPct = (float64(s.Phases.TTFB.Avg) / float64(avgLat)) * 100.0
+		contentPct = (float64(s.Phases.Content.Avg) / float64(avgLat)) * 100.0
+	}
+
+	hasConnStats := s.Connections.TotalAttempts > 0
+	lowReuse := hasConnStats && s.Connections.ReusedPct < 80.0
+	highReuse := !hasConnStats || s.Connections.ReusedPct >= 80.0
+
+	const (
+		dnsElevatedThreshold     = 20 * time.Millisecond
+		tcpElevatedThreshold     = 20 * time.Millisecond
+		tlsElevatedThreshold     = 30 * time.Millisecond
+		largeBodyThresholdBytes  = 32 * 1024
+	)
+
+	elevatedDNS := s.Phases.DNS.Avg > dnsElevatedThreshold
+	elevatedHandshake := s.Phases.TCP.Avg > tcpElevatedThreshold || s.Phases.TLS.Avg > tlsElevatedThreshold
+	healthyHandshake := !elevatedHandshake
+	largeBody := s.Transfer.AvgBodyBytes >= largeBodyThresholdBytes
+
+	var checks []string
+
+	// Availability check
+	if s.Availability.ErrorRate > 1.0 {
+		checks = append(checks, fmt.Sprintf("High error rate: %.2f%% (%d failed: 4xx=%d, 5xx=%d)",
+			s.Availability.ErrorRate, s.Failed, s.Availability.Count4xx, s.Availability.Count5xx))
+	} else if s.Failed > 0 {
+		checks = append(checks, fmt.Sprintf("Low error rate: %.2f%% (%d failed)", s.Availability.ErrorRate, s.Failed))
+	} else {
+		checks = append(checks, "Availability healthy: 0.00% error rate")
+	}
+
+	// DNS check
+	if elevatedDNS {
+		checks = append(checks, fmt.Sprintf("Elevated DNS lookup average: %s", s.Phases.DNS.Avg.Round(time.Microsecond)))
+	} else if s.Phases.DNS.Avg > 0 {
+		checks = append(checks, fmt.Sprintf("DNS lookup healthy: avg %s", s.Phases.DNS.Avg.Round(time.Microsecond)))
+	}
+
+	// Keep-Alive & TCP/TLS handshake check
+	if lowReuse && elevatedHandshake {
+		checks = append(checks, fmt.Sprintf("Low Keep-Alive reuse (%.1f%%) with elevated TCP/TLS setup (TCP=%s, TLS=%s)",
+			s.Connections.ReusedPct, s.Phases.TCP.Avg.Round(time.Microsecond), s.Phases.TLS.Avg.Round(time.Microsecond)))
+	} else if lowReuse {
+		checks = append(checks, fmt.Sprintf("Low Keep-Alive reuse: %.1f%% (consider connection pooling)", s.Connections.ReusedPct))
+	} else if hasConnStats {
+		checks = append(checks, fmt.Sprintf("Keep-Alive reuse healthy: %.1f%%", s.Connections.ReusedPct))
+	}
+
+	// TTFB / Server processing check
+	if ttfbPct > 70.0 {
+		checks = append(checks, fmt.Sprintf("Server processing (TTFB) accounts for %.1f%% of avg latency (%s / %s)",
+			ttfbPct, s.Phases.TTFB.Avg.Round(time.Microsecond), avgLat.Round(time.Microsecond)))
+	} else if s.Phases.TTFB.Avg > 0 {
+		checks = append(checks, fmt.Sprintf("Server processing (TTFB) accounts for %.1f%% of avg latency", ttfbPct))
+	}
+
+	// Payload / Content download check
+	if contentPct > 40.0 && largeBody {
+		checks = append(checks, fmt.Sprintf("Content download accounts for %.1f%% of avg latency with %d B avg body",
+			contentPct, s.Transfer.AvgBodyBytes))
+	} else if contentPct > 40.0 {
+		checks = append(checks, fmt.Sprintf("Content download accounts for %.1f%% of avg latency", contentPct))
+	}
+
+	var primary, verdict string
+	switch {
+	case s.Availability.ErrorRate >= 5.0:
+		primary = "High Error Rate"
+		verdict = "Elevated 4xx/5xx or transport errors are degrading reliability; inspect server logs and error breakdown."
+	case lowReuse && elevatedHandshake:
+		primary = "Network/Handshake Bottleneck"
+		verdict = "Low Keep-Alive reuse combined with elevated TCP/TLS setup times; enable or tune connection pooling."
+	case elevatedDNS:
+		primary = "DNS Bottleneck"
+		verdict = "Elevated DNS lookup latency is adding overhead; consider DNS caching or local resolver tuning."
+	case contentPct > 40.0 && largeBody:
+		primary = "Payload/Bandwidth Bottleneck"
+		verdict = "Content download dominates latency with large response bodies; consider compression, pagination, or smaller payloads."
+	case ttfbPct > 70.0 && healthyHandshake && highReuse:
+		primary = "Server/Backend Bottleneck"
+		verdict = "TTFB dominates latency while TCP/TLS and Keep-Alive reuse are healthy; optimize backend processing or database queries."
+	case s.Availability.ErrorRate > 1.0:
+		primary = "High Error Rate"
+		verdict = "Error rate exceeds 1%; investigate failing responses or transport errors."
+	default:
+		primary = "Balanced / Healthy"
+		verdict = "No single dominant bottleneck detected across DNS, handshake, backend, or payload phases."
+	}
+
+	return &DiagnosisSummary{
+		PrimaryBottleneck: primary,
+		Verdict:           verdict,
+		Checks:            checks,
+	}
+}
+
+// EvaluateThresholds evaluates parsed SLA threshold rules against a completed benchmark Summary.
+func EvaluateThresholds(s *Summary, rules []config.ThresholdRule) *ThresholdSummary {
+	if s == nil || len(rules) == 0 {
+		return nil
+	}
+
+	out := &ThresholdSummary{
+		Passed:  true,
+		Results: make([]ThresholdResult, 0, len(rules)),
+	}
+
+	for _, rule := range rules {
+		res := ThresholdResult{
+			Rule:     rule.Raw,
+			Metric:   rule.Metric,
+			Operator: rule.Operator,
+		}
+
+		if rule.IsDuration {
+			var actual time.Duration
+			switch rule.Metric {
+			case "p50":
+				actual = s.Latency.P50
+			case "p75":
+				actual = s.Latency.P75
+			case "p90":
+				actual = s.Latency.P90
+			case "p95":
+				actual = s.Latency.P95
+			case "p99":
+				actual = s.Latency.P99
+			case "p99.9":
+				actual = s.Latency.P999
+			case "avg":
+				actual = s.Latency.Avg
+			case "max":
+				actual = s.Latency.Max
+			}
+			res.Expected = rule.Duration.String()
+			res.Actual = actual.Round(time.Microsecond).String()
+			res.Passed = compareFloat(float64(actual), rule.Operator, float64(rule.Duration))
+		} else {
+			var actual float64
+			switch rule.Metric {
+			case "error-rate":
+				actual = s.Availability.ErrorRate
+				res.Expected = fmt.Sprintf("%.2f%%", rule.Value)
+				res.Actual = fmt.Sprintf("%.2f%%", actual)
+			case "success-rate":
+				actual = s.Availability.SuccessRate
+				res.Expected = fmt.Sprintf("%.2f%%", rule.Value)
+				res.Actual = fmt.Sprintf("%.2f%%", actual)
+			case "rps":
+				actual = s.RequestsPerSec
+				res.Expected = fmt.Sprintf("%.2f", rule.Value)
+				res.Actual = fmt.Sprintf("%.2f", actual)
+			}
+			res.Passed = compareFloat(actual, rule.Operator, rule.Value)
+		}
+
+		if !res.Passed {
+			out.Passed = false
+		}
+		out.Results = append(out.Results, res)
+	}
+
+	return out
+}
+
+func compareFloat(actual float64, op string, target float64) bool {
+	switch op {
+	case "<":
+		return actual < target
+	case "<=":
+		return actual <= target
+	case ">":
+		return actual > target
+	case ">=":
+		return actual >= target
+	default:
+		return false
+	}
 }

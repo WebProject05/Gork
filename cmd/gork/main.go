@@ -53,4 +53,8 @@ func main() {
 	} else {
 		fmt.Print(resultString)
 	}
+
+	if summary.Thresholds != nil && !summary.Thresholds.Passed {
+		os.Exit(1)
+	}
 }

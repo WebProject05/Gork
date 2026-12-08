@@ -136,3 +136,42 @@ func TestValidate(t *testing.T) {
 		})
 	}
 }
+
+func TestParseThresholds(t *testing.T) {
+	t.Run("valid thresholds", func(t *testing.T) {
+		rules, err := ParseThresholds("p95<150ms, p99.9<=300ms, avg<50ms, max<=1s, error-rate<1.0, success-rate>=99.5%, rps>1000")
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if len(rules) != 7 {
+			t.Fatalf("expected 7 rules, got %d", len(rules))
+		}
+		if rules[0].Metric != "p95" || rules[0].Operator != "<" || rules[0].Duration != 150*time.Millisecond {
+			t.Errorf("unexpected first rule: %+v", rules[0])
+		}
+		if rules[5].Metric != "success-rate" || rules[5].Operator != ">=" || rules[5].Value != 99.5 {
+			t.Errorf("unexpected success-rate rule: %+v", rules[5])
+		}
+	})
+
+	invalidCases := []struct {
+		name string
+		raw  string
+	}{
+		{"empty rules", " , "},
+		{"missing operator", "p95=150ms"},
+		{"unsupported metric", "latency<100ms"},
+		{"invalid duration", "p95<150"},
+		{"negative duration", "p95<-10ms"},
+		{"error-rate over 100", "error-rate<150"},
+		{"invalid rps", "rps>fast"},
+	}
+
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := ParseThresholds(tc.raw); err == nil {
+				t.Errorf("expected error for %q, got nil", tc.raw)
+			}
+		})
+	}
+}

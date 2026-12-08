@@ -3,9 +3,13 @@ package benchmark
 import (
 	"context"
 	"fmt"
+	"io"
 	"math"
 	"net/http"
+	"os"
 	"runtime"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -14,6 +18,13 @@ import (
 	"gork/internal/httpclient"
 	"gork/internal/metrics"
 )
+
+// Progress tracks lock-free real-time benchmark execution counters.
+type Progress struct {
+	Requests    atomic.Int64
+	Errors      atomic.Int64
+	ActiveConns atomic.Int64
+}
 
 // Run executes the benchmark with default background context and returns collected metrics.
 func Run(cfg *config.Config) *metrics.Summary {
@@ -49,40 +60,58 @@ func RunWithContext(parentCtx context.Context, cfg *config.Config) *metrics.Summ
 			Duration:    cfg.Warmup,
 			StartConns:  cfg.Connections,
 			TargetConns: cfg.Connections,
-		}, client, reqBuilder, workerRateInterval)
+		}, client, reqBuilder, workerRateInterval, nil)
 		cancelWarmup()
 	}
 
+	progress := &Progress{}
+	var stopTicker func()
+	if !cfg.JSONOutput {
+		totalDur := cfg.Duration
+		if cfg.StepLoad {
+			totalDur = 0
+		}
+		stopTicker = startProgressTicker(parentCtx, progress, totalDur, os.Stderr)
+		defer stopTicker()
+	}
+
+	var summary *metrics.Summary
+
 	// Step-load / Breakpoint Saturation Mode
 	if cfg.StepLoad {
-		return runStepLoad(parentCtx, cfg, client, reqBuilder, workerRateInterval)
+		summary = runStepLoad(parentCtx, cfg, client, reqBuilder, workerRateInterval, progress)
+	} else if len(cfg.Stages) > 0 {
+		// Staged / Ramping Profiles
+		summary = runStages(parentCtx, cfg, client, reqBuilder, workerRateInterval, progress)
+	} else {
+		// Standard Benchmark Run
+		stage := config.StageConfig{
+			Name:        "Standard",
+			Duration:    cfg.Duration,
+			StartConns:  cfg.Connections,
+			TargetConns: cfg.Connections,
+		}
+
+		benchCtx, cancelBench := context.WithTimeout(parentCtx, cfg.Duration)
+		defer cancelBench()
+
+		start := time.Now()
+		collector := runStage(benchCtx, cfg.Threads, stage, client, reqBuilder, workerRateInterval, progress)
+		totalDuration := time.Since(start)
+
+		summary = collector.CalculateSummary(totalDuration)
 	}
 
-	// Staged / Ramping Profiles
-	if len(cfg.Stages) > 0 {
-		return runStages(parentCtx, cfg, client, reqBuilder, workerRateInterval)
+	if stopTicker != nil {
+		stopTicker()
 	}
 
-	// Standard Benchmark Run
-	stage := config.StageConfig{
-		Name:        "Standard",
-		Duration:    cfg.Duration,
-		StartConns:  cfg.Connections,
-		TargetConns: cfg.Connections,
-	}
-
-	benchCtx, cancelBench := context.WithTimeout(parentCtx, cfg.Duration)
-	defer cancelBench()
-
-	start := time.Now()
-	collector := runStage(benchCtx, cfg.Threads, stage, client, reqBuilder, workerRateInterval)
-	totalDuration := time.Since(start)
-
-	return collector.CalculateSummary(totalDuration)
+	summary.Thresholds = metrics.EvaluateThresholds(summary, cfg.Thresholds)
+	return summary
 }
 
 // runStages executes multiple stages sequentially, collecting stage-by-stage and overall telemetry.
-func runStages(parentCtx context.Context, cfg *config.Config, client *http.Client, reqBuilder *httpclient.Builder, rateInterval time.Duration) *metrics.Summary {
+func runStages(parentCtx context.Context, cfg *config.Config, client *http.Client, reqBuilder *httpclient.Builder, rateInterval time.Duration, progress *Progress) *metrics.Summary {
 	overallCollector := metrics.NewCollector()
 	var stageSummaries []metrics.StageSummary
 
@@ -95,7 +124,7 @@ func runStages(parentCtx context.Context, cfg *config.Config, client *http.Clien
 
 		stageCtx, cancelStage := context.WithTimeout(parentCtx, stage.Duration)
 		startStage := time.Now()
-		stageCol := runStage(stageCtx, cfg.Threads, stage, client, reqBuilder, rateInterval)
+		stageCol := runStage(stageCtx, cfg.Threads, stage, client, reqBuilder, rateInterval, progress)
 		stageDuration := time.Since(startStage)
 		cancelStage()
 
@@ -127,7 +156,7 @@ func runStages(parentCtx context.Context, cfg *config.Config, client *http.Clien
 }
 
 // runStepLoad automatically steps up concurrency to identify the server breaking point.
-func runStepLoad(parentCtx context.Context, cfg *config.Config, client *http.Client, reqBuilder *httpclient.Builder, rateInterval time.Duration) *metrics.Summary {
+func runStepLoad(parentCtx context.Context, cfg *config.Config, client *http.Client, reqBuilder *httpclient.Builder, rateInterval time.Duration, progress *Progress) *metrics.Summary {
 	overallCollector := metrics.NewCollector()
 	var stageSummaries []metrics.StageSummary
 	var breakpoint *metrics.BreakpointSummary
@@ -153,7 +182,7 @@ func runStepLoad(parentCtx context.Context, cfg *config.Config, client *http.Cli
 
 		stepCtx, cancelStep := context.WithTimeout(parentCtx, cfg.StepDuration)
 		startStep := time.Now()
-		stepCol := runStage(stepCtx, cfg.Threads, stage, client, reqBuilder, rateInterval)
+		stepCol := runStage(stepCtx, cfg.Threads, stage, client, reqBuilder, rateInterval, progress)
 		stepDuration := time.Since(startStep)
 		cancelStep()
 
@@ -214,7 +243,7 @@ func runStepLoad(parentCtx context.Context, cfg *config.Config, client *http.Cli
 }
 
 // runStage executes a single stage with dynamic worker concurrency management.
-func runStage(ctx context.Context, numThreads int, stage config.StageConfig, client *http.Client, reqBuilder *httpclient.Builder, rateInterval time.Duration) *metrics.Collector {
+func runStage(ctx context.Context, numThreads int, stage config.StageConfig, client *http.Client, reqBuilder *httpclient.Builder, rateInterval time.Duration, progress *Progress) *metrics.Collector {
 	collector := metrics.NewCollector()
 
 	maxConns := stage.TargetConns
@@ -235,6 +264,10 @@ func runStage(ctx context.Context, numThreads int, stage config.StageConfig, cli
 
 	activeConns := &atomic.Int64{}
 	activeConns.Store(int64(stage.StartConns))
+	if progress != nil {
+		progress.ActiveConns.Store(int64(stage.StartConns))
+		defer progress.ActiveConns.Store(0)
+	}
 
 	// Dynamic worker scaling routine for linear ramping stages
 	if stage.StartConns != stage.TargetConns {
@@ -247,16 +280,19 @@ func runStage(ctx context.Context, numThreads int, stage config.StageConfig, cli
 				case <-ctx.Done():
 					return
 				case <-ticker.C:
-					progress := float64(time.Since(start)) / float64(stage.Duration)
-					if progress > 1.0 {
-						progress = 1.0
+					frac := float64(time.Since(start)) / float64(stage.Duration)
+					if frac > 1.0 {
+						frac = 1.0
 					}
-					cur := float64(stage.StartConns) + float64(stage.TargetConns-stage.StartConns)*progress
+					cur := float64(stage.StartConns) + float64(stage.TargetConns-stage.StartConns)*frac
 					target := int64(math.Round(cur))
 					if target < 1 {
 						target = 1
 					}
 					activeConns.Store(target)
+					if progress != nil {
+						progress.ActiveConns.Store(target)
+					}
 				}
 			}
 		}()
@@ -289,7 +325,7 @@ func runStage(ctx context.Context, numThreads int, stage config.StageConfig, cli
 				idx := startIdx + c
 				go func(wIdx int) {
 					defer threadWg.Done()
-					workerCol := runWorker(ctx, client, reqBuilder, rateInterval, wIdx, activeConns)
+					workerCol := runWorker(ctx, client, reqBuilder, rateInterval, wIdx, activeConns, progress)
 					resultsCh <- workerCol
 				}(idx)
 			}
@@ -310,6 +346,100 @@ func runStage(ctx context.Context, numThreads int, stage config.StageConfig, cli
 	}
 
 	return collector
+}
+
+// startProgressTicker starts a 500ms live progress ticker writing to out and returns an idempotent stop function.
+func startProgressTicker(ctx context.Context, progress *Progress, totalDuration time.Duration, out io.Writer) func() {
+	stopCh := make(chan struct{})
+	doneCh := make(chan struct{})
+	start := time.Now()
+
+	go func() {
+		defer close(doneCh)
+		ticker := time.NewTicker(500 * time.Millisecond)
+		defer ticker.Stop()
+
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-stopCh:
+				return
+			case <-ticker.C:
+				line := formatProgressLine(progress, time.Since(start), totalDuration)
+				fmt.Fprintf(out, "\r\033[K%s", line)
+			}
+		}
+	}()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			close(stopCh)
+			<-doneCh
+			fmt.Fprint(out, "\r\033[K")
+		})
+	}
+}
+
+func formatProgressLine(progress *Progress, elapsed, totalDuration time.Duration) string {
+	reqs := progress.Requests.Load()
+	errs := progress.Errors.Load()
+	conns := progress.ActiveConns.Load()
+
+	rps := 0.0
+	if elapsedSec := elapsed.Seconds(); elapsedSec > 0 {
+		rps = float64(reqs) / elapsedSec
+	}
+
+	timeLabel := fmt.Sprintf("[%.1fs]", elapsed.Seconds())
+	if totalDuration > 0 {
+		timeLabel = fmt.Sprintf("[%.1fs/%s]", elapsed.Seconds(), totalDuration.Round(time.Millisecond))
+	}
+
+	return fmt.Sprintf("%s Conns: %d | Req: %s | RPS: %s | Errors: %s",
+		timeLabel,
+		conns,
+		formatIntWithCommas(reqs),
+		formatFloatWithCommas(rps),
+		formatIntWithCommas(errs),
+	)
+}
+
+func formatIntWithCommas(n int64) string {
+	if n < 0 {
+		return "-" + formatIntWithCommas(-n)
+	}
+	s := strconv.FormatInt(n, 10)
+	if len(s) <= 3 {
+		return s
+	}
+	var b strings.Builder
+	rem := len(s) % 3
+	if rem > 0 {
+		b.WriteString(s[:rem])
+		b.WriteByte(',')
+	}
+	for i := rem; i < len(s); i += 3 {
+		if i > rem {
+			b.WriteByte(',')
+		}
+		b.WriteString(s[i : i+3])
+	}
+	return b.String()
+}
+
+func formatFloatWithCommas(v float64) string {
+	formatted := fmt.Sprintf("%.1f", v)
+	dotIdx := strings.IndexByte(formatted, '.')
+	if dotIdx == -1 {
+		return formatted
+	}
+	intPart, err := strconv.ParseInt(formatted[:dotIdx], 10, 64)
+	if err != nil {
+		return formatted
+	}
+	return formatIntWithCommas(intPart) + formatted[dotIdx:]
 }
 
 

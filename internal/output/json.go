@@ -16,13 +16,13 @@ type JSONPhaseDetails struct {
 
 // JSONReport represents the structured machine-readable benchmark report with extended telemetry.
 type JSONReport struct {
-	TotalRequests  int64              `json:"total_requests"`
-	Successful     int64              `json:"successful"`
-	Failed         int64              `json:"failed"`
-	DurationSec    float64            `json:"duration_seconds"`
-	RequestsPerSec float64            `json:"requests_per_sec"`
-	LatencyMs      map[string]float64 `json:"latency_ms"`
-	LatencyReadable map[string]string `json:"latency_readable"`
+	TotalRequests   int64              `json:"total_requests"`
+	Successful      int64              `json:"successful"`
+	Failed          int64              `json:"failed"`
+	DurationSec     float64            `json:"duration_seconds"`
+	RequestsPerSec  float64            `json:"requests_per_sec"`
+	LatencyMs       map[string]float64 `json:"latency_ms"`
+	LatencyReadable map[string]string  `json:"latency_readable"`
 
 	// HTTP Timing Lifecycle Phases
 	Phases map[string]JSONPhaseDetails `json:"phases_ms"`
@@ -32,16 +32,16 @@ type JSONReport struct {
 
 	// Data Transfer & Throughput
 	Transfer struct {
-		BytesSent      int64   `json:"bytes_sent"`
-		BytesRead      int64   `json:"bytes_read"`
-		TotalBytes     int64   `json:"total_bytes"`
-		UploadRate     float64 `json:"upload_bytes_per_sec"`
-		DownloadRate   float64 `json:"download_bytes_per_sec"`
-		UploadRateFmt  string  `json:"upload_rate"`
-		DownloadRateFmt string `json:"download_rate"`
-		MinBodyBytes   int64   `json:"min_body_bytes"`
-		AvgBodyBytes   int64   `json:"avg_body_bytes"`
-		MaxBodyBytes   int64   `json:"max_body_bytes"`
+		BytesSent       int64   `json:"bytes_sent"`
+		BytesRead       int64   `json:"bytes_read"`
+		TotalBytes      int64   `json:"total_bytes"`
+		UploadRate      float64 `json:"upload_bytes_per_sec"`
+		DownloadRate    float64 `json:"download_bytes_per_sec"`
+		UploadRateFmt   string  `json:"upload_rate"`
+		DownloadRateFmt string  `json:"download_rate"`
+		MinBodyBytes    int64   `json:"min_body_bytes"`
+		AvgBodyBytes    int64   `json:"avg_body_bytes"`
+		MaxBodyBytes    int64   `json:"max_body_bytes"`
 	} `json:"transfer"`
 
 	// Availability & Status Classes
@@ -50,6 +50,8 @@ type JSONReport struct {
 	// Multi-Stage & Breakpoint Telemetry
 	Stages     []metrics.StageSummary     `json:"stages,omitempty"`
 	Breakpoint *metrics.BreakpointSummary `json:"breakpoint,omitempty"`
+	Diagnosis  *metrics.DiagnosisSummary  `json:"diagnosis,omitempty"`
+	Thresholds *metrics.ThresholdSummary  `json:"thresholds,omitempty"`
 
 	StatusCodes map[int]int64    `json:"status_codes"`
 	Errors      map[string]int64 `json:"errors,omitempty"`
@@ -108,10 +110,12 @@ func PrintJSON(s *metrics.Summary) (string, error) {
 			"ttfb":    phaseDetails(s.Phases.TTFB),
 			"content": phaseDetails(s.Phases.Content),
 		},
-		Connections: s.Connections,
+		Connections:  s.Connections,
 		Availability: s.Availability,
 		Stages:       s.Stages,
 		Breakpoint:   s.Breakpoint,
+		Diagnosis:    s.Diagnosis,
+		Thresholds:   s.Thresholds,
 		StatusCodes:  s.StatusCodes,
 		Errors:       s.Errors,
 	}
@@ -133,4 +137,3 @@ func PrintJSON(s *metrics.Summary) (string, error) {
 	}
 	return string(b), nil
 }
-

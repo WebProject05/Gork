@@ -79,6 +79,18 @@ func TestPrintTerminal(t *testing.T) {
 		Errors: map[string]int64{
 			"Timeout": 20,
 		},
+		Diagnosis: &metrics.DiagnosisSummary{
+			PrimaryBottleneck: "Server/Backend Bottleneck",
+			Verdict:           "TTFB dominates latency.",
+			Checks:            []string{"Availability healthy"},
+		},
+		Thresholds: &metrics.ThresholdSummary{
+			Passed: false,
+			Results: []metrics.ThresholdResult{
+				{Rule: "p95<150ms", Metric: "p95", Operator: "<", Expected: "150ms", Actual: "5ms", Passed: true},
+				{Rule: "rps>1000", Metric: "rps", Operator: ">", Expected: "1000.00", Actual: "200.00", Passed: false},
+			},
+		},
 	}
 
 	out := PrintTerminal(cfg, summary)
@@ -110,6 +122,12 @@ func TestPrintTerminal(t *testing.T) {
 	if !strings.Contains(out, "Timeout: 20") {
 		t.Errorf("expected error breakdown in output")
 	}
+	if !strings.Contains(out, "Bottleneck Diagnosis:") || !strings.Contains(out, "Server/Backend Bottleneck") {
+		t.Errorf("expected Bottleneck Diagnosis section in output")
+	}
+	if !strings.Contains(out, "SLA Thresholds:") || !strings.Contains(out, "[PASS]") || !strings.Contains(out, "[FAIL]") {
+		t.Errorf("expected SLA Thresholds section in output")
+	}
 }
 
 func TestPrintJSON(t *testing.T) {
@@ -136,6 +154,17 @@ func TestPrintJSON(t *testing.T) {
 		StatusCodes: map[int]int64{
 			200: 500,
 		},
+		Diagnosis: &metrics.DiagnosisSummary{
+			PrimaryBottleneck: "Balanced / Healthy",
+			Verdict:           "No dominant bottleneck.",
+			Checks:            []string{"Availability healthy"},
+		},
+		Thresholds: &metrics.ThresholdSummary{
+			Passed: true,
+			Results: []metrics.ThresholdResult{
+				{Rule: "p95<10ms", Metric: "p95", Operator: "<", Expected: "10ms", Actual: "3ms", Passed: true},
+			},
+		},
 	}
 
 	jsonStr, err := PrintJSON(summary)
@@ -156,5 +185,11 @@ func TestPrintJSON(t *testing.T) {
 	}
 	if report.LatencyMs["min"] <= 0 {
 		t.Errorf("expected positive min latency in ms, got %f", report.LatencyMs["min"])
+	}
+	if report.Diagnosis == nil || report.Diagnosis.PrimaryBottleneck != "Balanced / Healthy" {
+		t.Errorf("expected diagnosis in JSON report, got %+v", report.Diagnosis)
+	}
+	if report.Thresholds == nil || !report.Thresholds.Passed {
+		t.Errorf("expected thresholds in JSON report, got %+v", report.Thresholds)
 	}
 }

@@ -88,6 +88,7 @@ func ParseArgs(args []string, stdout, stderr io.Writer) (*config.Config, error) 
 	fs.BoolVar(&cfg.JSONOutput, "json", false, "Output results in machine-readable JSON format")
 	fs.StringVar(&cfg.OutFile, "o", "", "Save output to file")
 	fs.StringVar(&cfg.OutFile, "out", "", "Save output to file")
+	fs.StringVar(&cfg.ThresholdsRaw, "thresholds", "", "CI/CD SLA threshold rules, e.g. 'p95<150ms, error-rate<1.0, rps>1000'")
 
 	fs.BoolVar(&showVersion, "v", false, "Print version and exit")
 	fs.BoolVar(&showVersion, "version", false, "Print version and exit")
@@ -131,9 +132,10 @@ HTTP Request Options:
       --no-keepalive            Disable HTTP Keep-Alive connection reuse
       --cpus <int>              Set GOMAXPROCS (default: number of CPUs)
 
-Output Options:
+Output & CI/CD Options:
       --json                    Output results in JSON format
   -o, --out <path>              Save output to file
+      --thresholds <rules>      SLA pass/fail rules (e.g. 'p95<150ms, error-rate<1.0, rps>1000')
   -v, --version                 Print version and exit
   -h, --help                    Show this help message
 

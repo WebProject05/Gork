@@ -168,6 +168,35 @@ func PrintTerminal(cfg *config.Config, s *metrics.Summary) string {
 		b.WriteString("\n")
 	}
 
+	// 11. Automated Bottleneck Diagnosis
+	if s.Diagnosis != nil {
+		b.WriteString("Bottleneck Diagnosis:\n")
+		b.WriteString(fmt.Sprintf("  Primary: %s\n", s.Diagnosis.PrimaryBottleneck))
+		b.WriteString(fmt.Sprintf("  Verdict: %s\n", s.Diagnosis.Verdict))
+		for _, chk := range s.Diagnosis.Checks {
+			b.WriteString(fmt.Sprintf("  - %s\n", chk))
+		}
+		b.WriteString("\n")
+	}
+
+	// 12. SLA Threshold Gating Results
+	if s.Thresholds != nil {
+		b.WriteString("SLA Thresholds:\n")
+		for _, res := range s.Thresholds.Results {
+			status := "PASS"
+			if !res.Passed {
+				status = "FAIL"
+			}
+			b.WriteString(fmt.Sprintf("  [%s] %-22s actual=%-12s expected %s %s\n",
+				status, res.Metric, res.Actual, res.Operator, res.Expected))
+		}
+		if s.Thresholds.Passed {
+			b.WriteString("  Result: ALL THRESHOLDS PASSED\n\n")
+		} else {
+			b.WriteString("  Result: SLA THRESHOLD(S) FAILED\n\n")
+		}
+	}
+
 	return b.String()
 }
 
@@ -196,4 +225,3 @@ func formatBytes(b int64) string {
 	}
 	return fmt.Sprintf("%.2f %cB", float64(b)/float64(div), "KMGTPE"[exp])
 }
-
