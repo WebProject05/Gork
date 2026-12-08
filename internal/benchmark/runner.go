@@ -54,6 +54,9 @@ func RunWithContext(parentCtx context.Context, cfg *config.Config) *metrics.Summ
 
 	// Warmup Phase
 	if cfg.Warmup > 0 {
+		if !cfg.JSONOutput {
+			fmt.Fprintf(os.Stderr, "\r\033[KWarming up for %s...", cfg.Warmup)
+		}
 		warmupCtx, cancelWarmup := context.WithTimeout(parentCtx, cfg.Warmup)
 		runStage(warmupCtx, cfg.Threads, config.StageConfig{
 			Name:        "Warmup",
@@ -62,6 +65,9 @@ func RunWithContext(parentCtx context.Context, cfg *config.Config) *metrics.Summ
 			TargetConns: cfg.Connections,
 		}, client, reqBuilder, workerRateInterval, nil)
 		cancelWarmup()
+		if !cfg.JSONOutput {
+			fmt.Fprint(os.Stderr, "\r\033[K")
+		}
 	}
 
 	progress := &Progress{}
@@ -358,6 +364,8 @@ func startProgressTicker(ctx context.Context, progress *Progress, totalDuration 
 		defer close(doneCh)
 		ticker := time.NewTicker(500 * time.Millisecond)
 		defer ticker.Stop()
+
+		fmt.Fprintf(out, "\r\033[K%s", formatProgressLine(progress, 0, totalDuration))
 
 		for {
 			select {
